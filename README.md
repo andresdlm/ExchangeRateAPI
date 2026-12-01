@@ -26,13 +26,12 @@ Las versiones de las dependencias se fijan en `pnpm-lock.yaml`. Para añadir o a
 
 ```sh
 pnpm exec wrangler login
-pnpm exec wrangler secret put API_KEY
-pnpm run deploy
+pnpm run deploy -- --secrets-file .env
 ```
 
-Introduce una llave aleatoria de al menos 32 caracteres cuando Wrangler la solicite. El secreto queda en Cloudflare y no necesita una BDD ni un archivo `.env` en producción. Puedes rotarlo repitiendo `secret put`. La API acepta una llave estática; no incorpora usuarios ni permisos por cliente.
+El primer despliegue carga `API_KEY` desde tu `.env` como un secreto de Cloudflare. Debe ser una llave aleatoria de al menos 32 caracteres. El archivo `.env` no se publica ni se versiona. Para despliegues posteriores usa `pnpm run deploy`; el secreto queda configurado en Cloudflare. Puedes rotarlo con `pnpm exec wrangler secret put API_KEY`. La API acepta una llave estática; no incorpora usuarios ni permisos por cliente.
 
-Consulta `https://bcv-exchange-rate-api.<tu-subdominio>.workers.dev/api/v1/rates` usando `X-API-Key`. La autenticación se verifica en cada solicitud antes de leer la caché. Las respuestas al cliente usan `Cache-Control: no-store`.
+La API publicada está en `https://bcv-exchange-rate-api.andresdlm.workers.dev/api/v1/rates`. Consulta esa URL usando `X-API-Key`. La autenticación se verifica en cada solicitud antes de leer la caché. Las respuestas al cliente usan `Cache-Control: no-store`.
 
 ## Contrato
 
@@ -91,3 +90,17 @@ Si aparece `503`, revisa el cuerpo JSON: `configuration_error` indica configurac
 El BCV puede presentar una cadena HTTPS incompleta. `pnpm run dev` incorpora la cadena pública verificada de Sectigo (intermedio y raíz) para Node/Miniflare, manteniendo la validación TLS. Después de actualizar este proyecto, reinicia con ese comando; ejecutar directamente `pnpm exec wrangler dev` no aplica esta configuración. Consulta `certs/README.md` para el origen y mantenimiento del certificado.
 
 En Network distingue la solicitud HTTP `/api/v1/rates` de las conexiones WebSocket del inspector, que pueden permanecer abiertas. Una respuesta HTTP 503 terminada no demuestra que esas conexiones estén bloqueadas. Bruno ofrece un timeout de 15 segundos para las consultas.
+
+## Verificación del despliegue
+
+El despliegue inicial se verificó con una consulta real desde Cloudflare al BCV, sin una copia previa en caché: respondió 200 y `stale: false`. La validación TLS de Cloudflare funcionó sin cargar los certificados locales. Esto verifica la conexión en el momento de la prueba; cambios futuros en la cadena del BCV pueden requerir una nueva revisión. También se comprobaron autenticación, caché, ruta inexistente y método no permitido.
+
+## Incidente TLS del BCV: diciembre de 2026
+
+El 1 de diciembre se reprodujo el error 526 desde Cloudflare para `www.bcv.org.ve`, `bcv.org.ve` y `bcv-test.bcv.org.ve`. El BCV presenta un certificado nuevo emitido por Sectigo OV R36 junto con un intermedio antiguo que no corresponde. El certificado del servidor está vigente; el problema es la cadena entregada por el servidor. Las pruebas con Browser Run también fallaron.
+
+Se incorporó el intermedio OV R36 verificado al archivo público de certificados para desarrollo local. La consulta local con validación TLS activa volvió a funcionar y el parser extrajo USD, EUR y la fecha de vigencia. Este cambio no modifica la validación TLS de `fetch` en producción: los PEM locales no se envían a Cloudflare.
+
+Se decidió mantener la arquitectura actual y no incorporar fuentes alternativas ni GitHub Actions. Mientras el BCV no corrija su cadena, el Worker solo podrá devolver una copia en caché todavía disponible y dentro del límite de retención; si no existe, responderá 503. Las pérdidas de caché impiden garantizar que haya una copia. No se desactiva TLS ni se consulta la página por HTTP.
+
+La solución del lado del BCV es instalar la cadena completa correspondiente a su certificado actual: Sectigo Public Server Authentication CA OV R36 y su cadena de confianza hacia Sectigo Root R46. Renovar la API key, cambiar los selectores HTML o redesplegar el mismo Worker no corrige un 526 del origen.
